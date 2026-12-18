@@ -7,6 +7,7 @@ module System.IO.GPIOD.ReservedLine
   , eventHandlerHasPendingEvents
   , waitEventHandler
   , watchLineEvents
+  , watchLineEventsUnlinked
   ) where
 
 import Control.Concurrent
@@ -86,10 +87,29 @@ waitEventHandler (EventHandler _ a _) = wait a
 eventHandlerHasPendingEvents :: EventHandler -> STM Bool
 eventHandlerHasPendingEvents (EventHandler _ _ tvar) = readTVar tvar
 
+-- | Runs a callback for each event on a line, in a separate thread.
+--
+-- Call 'unregisterEventHandler' before releasing the line. Otherwise the thread
+-- keeps reading from the line's file descriptor, which the system can reuse for
+-- an unrelated file.
+--
+-- If the callback throws an exception then it's rethrown in the calling thread,
+-- so code that relies on the callback can't be left waiting for it. Use
+-- 'watchLineEventsUnlinked' if the caller can carry on without it.
 watchLineEvents :: (Either (GPIODError '[]) LineEvent -> IO ())
                 -> ReservedLine ('Events edt)
                 -> IO EventHandler
-watchLineEvents f (ReservedLine rl _) = do
+watchLineEvents f rl = do
+  eh@(EventHandler _ a _) <- watchLineEventsUnlinked f rl
+  link a
+  pure eh
+
+-- | Like 'watchLineEvents', but an exception in the callback only stops the
+-- callback from running again. 'waitEventHandler' rethrows the exception.
+watchLineEventsUnlinked :: (Either (GPIODError '[]) LineEvent -> IO ())
+                        -> ReservedLine ('Events edt)
+                        -> IO EventHandler
+watchLineEventsUnlinked f (ReservedLine rl _) = do
   withForeignPtr rl $ \lptr -> do
     cintFd <- LibGPIOD.gpiod_line_event_get_fd lptr
     let fd = FD cintFd 0
@@ -100,7 +120,6 @@ watchLineEvents f (ReservedLine rl _) = do
           fromCIntIO "watchLineEvents" (LibGPIOD.gpiod_line_event_read_fd (fdFD fd) leptr) $ \_c -> do
               peek leptr
         f (fmap fromGPIODLineEvent r)
-    link a
     pure $ EventHandler rl a tvar
 
 threadWaitLoop :: TVar Bool -> FD -> IO () -> IO ()

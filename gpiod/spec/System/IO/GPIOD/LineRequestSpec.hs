@@ -2,7 +2,9 @@ module System.IO.GPIOD.LineRequestSpec where
 
 import Control.Monad
 import Control.Concurrent
+import Control.Exception
 import Control.Monad.IO.Class
+import System.Timeout
 import Test.Hspec
 import Test.Hspec.Hedgehog
 
@@ -108,7 +110,27 @@ spec = do
       let req :: LineRequest ('Events 'BothEdges)
           req = eventsRequest "test-events-consumer"
       ensureRight $ withReservedLine line req $ \rl -> do
-        _eh <- watchLineEvents (\_ -> pure ()) rl
-        pure ()
+        eh <- watchLineEvents (\_ -> pure ()) rl
+        unregisterEventHandler eh
 
       () `shouldBe` ()
+
+    it "rethrows an exception from a listener in the calling thread" \di -> do
+      line <- simGetLineByName di "daphne"
+      let req :: LineRequest ('Events 'BothEdges)
+          req = eventsRequest "test-events-consumer"
+      ensureRight $ withReservedLine line req $ \rl -> do
+        _eh <- watchLineEvents (\_ -> throwIO $ userError "listener") rl
+        (setSimLinePullByName di "daphne" High >> threadDelay 5000000)
+          `shouldThrow` anyException
+
+    it "keeps an exception from an unlinked listener out of the calling thread" \di -> do
+      line <- simGetLineByName di "daphne"
+      let req :: LineRequest ('Events 'BothEdges)
+          req = eventsRequest "test-events-consumer"
+      ensureRight $ withReservedLine line req $ \rl -> do
+        eh <- watchLineEventsUnlinked (\_ -> throwIO $ userError "listener") rl
+        setSimLinePullByName di "daphne" High
+        threadDelay 100000
+        getValue rl `shouldReturn` Right High
+        timeout 5000000 (waitEventHandler eh) `shouldThrow` anyIOException
