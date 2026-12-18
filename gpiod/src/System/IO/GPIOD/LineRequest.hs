@@ -25,7 +25,6 @@ import Data.Foldable
 import Data.Proxy
 import Data.Text (Text)
 import Foreign.C.ConstPtr
-import Foreign.ForeignPtr
 import Foreign.Marshal.Alloc
 import Foreign.Storable
 import qualified Data.Text.Foreign as Text.Foreign
@@ -51,9 +50,11 @@ withReservedLine l lrc f =
     (traverse f)
 
 release :: ReservedLine rt -> IO ()
-release (ReservedLine fptr _) =
-  withForeignPtr fptr LibGPIOD.gpiod_line_release
+release (ReservedLine l) =
+  withLinePtr l LibGPIOD.gpiod_line_release
 
+-- | Reserves a line until it's passed to 'release', or until its chip is garbage
+-- collected. Use 'withReservedLine' to release it automatically.
 request :: KnownRequestType rt
         => Line
         -> LineRequest rt
@@ -70,9 +71,7 @@ request l lrc = do
       bracketOnError
         (LibGPIOD.gpiod_line_request lptr lrcptr initialValue)
         (\_ -> LibGPIOD.gpiod_line_release lptr) $ \res ->
-          fromCInt "requestLine" res $ do
-            fptr <- newForeignPtr LibGPIOD.gpiod_line_release_p lptr
-            pure $ ReservedLine fptr l
+          fromCInt "requestLine" res $ pure $ ReservedLine l
 
 data LineRequest (rt :: RequestType) = LineRequest
   { consumerName :: Text

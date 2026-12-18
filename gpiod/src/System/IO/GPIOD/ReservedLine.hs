@@ -17,7 +17,6 @@ import Control.Monad
 import Control.Monad.STM
 import Data.Bits
 import Data.Foldable
-import Foreign.ForeignPtr
 import Foreign.Marshal.Alloc
 import Foreign.Marshal.Array
 import Foreign.Ptr
@@ -27,17 +26,21 @@ import qualified GHC.IO.Device as Device
 import GHC.IO.FD
 import GHC.IO.IOMode
 
-import System.IO.GPIOD.Line (Line, ActiveState(..))
+import System.IO.GPIOD.Line (Line, ActiveState(..), withLinePtr)
 import System.IO.GPIOD.LineEvent
 import System.IO.GPIOD.Error
 import System.IO.GPIOD.LineRequest.RequestType
 import qualified System.IO.LibGPIOD as LibGPIOD
 
-data ReservedLine (rt :: RequestType) =
-  ReservedLine (ForeignPtr LibGPIOD.GPIODLine) Line
+-- | A line that's been reserved for use.
+--
+-- This has no finalizer of its own, because closing a chip releases and frees
+-- all of its lines. GHC doesn't order finalizers, so one here could run after the
+-- chip's and use freed memory.
+newtype ReservedLine (rt :: RequestType) = ReservedLine Line
 
 withReservedLinePtr :: ReservedLine rt -> (Ptr LibGPIOD.GPIODLine -> IO a) -> IO a
-withReservedLinePtr (ReservedLine fptr _l) f = withForeignPtr fptr f
+withReservedLinePtr (ReservedLine l) = withLinePtr l
 
 class InputLine rt where
   getValue :: ReservedLine rt -> IO (Either (GPIODError '[]) ActiveState)
@@ -71,7 +74,7 @@ unsafeSetValue rl as = withReservedLinePtr rl $ \ptr -> do
     pure ()
 
 data EventHandler =
-  EventHandler (ForeignPtr LibGPIOD.GPIODLine) (Async ()) (TVar Bool)
+  EventHandler Line (Async ()) (TVar Bool)
 
 unregisterEventHandler :: EventHandler -> IO ()
 unregisterEventHandler (EventHandler _ a _) = cancel a
@@ -109,8 +112,8 @@ watchLineEvents f rl = do
 watchLineEventsUnlinked :: (Either (GPIODError '[]) LineEvent -> IO ())
                         -> ReservedLine ('Events edt)
                         -> IO EventHandler
-watchLineEventsUnlinked f (ReservedLine rl _) = do
-  withForeignPtr rl $ \lptr -> do
+watchLineEventsUnlinked f (ReservedLine l) = do
+  withLinePtr l $ \lptr -> do
     cintFd <- LibGPIOD.gpiod_line_event_get_fd lptr
     let fd = FD cintFd 0
     tvar <- newTVarIO True
@@ -120,7 +123,7 @@ watchLineEventsUnlinked f (ReservedLine rl _) = do
           fromCIntIO "watchLineEvents" (LibGPIOD.gpiod_line_event_read_fd (fdFD fd) leptr) $ \_c -> do
               peek leptr
         f (fmap fromGPIODLineEvent r)
-    pure $ EventHandler rl a tvar
+    pure $ EventHandler l a tvar
 
 threadWaitLoop :: TVar Bool -> FD -> IO () -> IO ()
 threadWaitLoop tvar fd f = do

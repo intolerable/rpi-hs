@@ -4,6 +4,7 @@ import Control.Monad
 import Control.Concurrent
 import Control.Exception
 import Control.Monad.IO.Class
+import System.Mem
 import System.Timeout
 import Test.Hspec
 import Test.Hspec.Hedgehog
@@ -58,6 +59,16 @@ spec = do
         Left err -> error $ show err
         Right reservedLine -> release reservedLine
       () `shouldBe` ()
+
+    it "keeps a line reserved when an earlier reservation is garbage collected" \di -> do
+      line <- simGetLineByName di "daphne"
+      let req = inputRequest "test-input-consumer"
+      ensureRight (request line req) >>= release
+      rl <- ensureRight $ request line req
+      performMajorGC
+      threadDelay 100000
+      getValue rl `shouldReturn` Right Low
+      release rl
 
     it "reserves a line with any input LineRequest" \di -> hedgehog do
       req <- forAll Gen.inputRequest
