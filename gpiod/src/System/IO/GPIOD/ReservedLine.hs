@@ -78,6 +78,11 @@ unregisterEventHandler (EventHandler _ a _) = cancel a
 waitEventHandler :: EventHandler -> IO ()
 waitEventHandler (EventHandler _ a _) = wait a
 
+-- | Whether the handler is awake and working through events.
+--
+-- This can be 'False' when an event has already happened, because it only
+-- becomes 'True' once the handler's thread has woken up. To find out the state
+-- of a line straight after changing something, read it with 'getValue'.
 eventHandlerHasPendingEvents :: EventHandler -> STM Bool
 eventHandlerHasPendingEvents (EventHandler _ _ tvar) = readTVar tvar
 
